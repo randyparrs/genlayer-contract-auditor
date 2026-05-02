@@ -4,137 +4,143 @@ import json
 from genlayer import *
 
 
-class ContractAuditor(gl.Contract):
+class DisputeResolution(gl.Contract):
 
     owner: Address
-    audit_counter: u256
-    audit_data: DynArray[str]
+    dispute_counter: u256
+    dispute_data: DynArray[str]  # flat key:value storage
 
-    def __init__(self, owner_address: str):
-        self.owner = Address(owner_address)
-        self.audit_counter = u256(0)
+    def __init__(self, owner_address: Address):
+        self.owner = owner_address
+        self.dispute_counter = u256(0)
 
     @gl.public.view
-    def get_audit(self, audit_id: str) -> str:
-        contract_name = self._get(audit_id, "contract_name")
-        if not contract_name:
-            return "Audit not found"
+    def get_dispute(self, dispute_id: str) -> str:
+        title = self._get(dispute_id, "title")
+        if not title:
+            return "Dispute not found"
         return (
-            f"ID: {audit_id} | "
-            f"Contract: {contract_name} | "
-            f"Status: {self._get(audit_id, 'status')} | "
-            f"Security Score: {self._get(audit_id, 'security_score')}/100 | "
-            f"Risk Level: {self._get(audit_id, 'risk_level')} | "
-            f"Critical Issues: {self._get(audit_id, 'critical_issues')} | "
-            f"Recommendations: {self._get(audit_id, 'recommendations')}"
+            f"ID: {dispute_id} | "
+            f"Title: {title} | "
+            f"Status: {self._get(dispute_id, 'status')} | "
+            f"Winner: {self._get(dispute_id, 'winner')} | "
+            f"Confidence: {self._get(dispute_id, 'confidence')}% | "
+            f"Reasoning: {self._get(dispute_id, 'reasoning')}"
         )
 
     @gl.public.view
-    def get_audit_count(self) -> u256:
-        return self.audit_counter
+    def get_dispute_count(self) -> u256:
+        return self.dispute_counter
 
     @gl.public.view
     def get_summary(self) -> str:
         return (
-            f"GenLayer AI Contract Auditor\n"
-            f"Total Audits: {int(self.audit_counter)}"
+            f"Onchain Dispute Resolution\n"
+            f"Total Disputes: {int(self.dispute_counter)}"
         )
 
     @gl.public.write
-    def submit_for_audit(
+    def open_dispute(
         self,
-        contract_name: str,
-        contract_code: str,
-        audit_focus: str,
+        title: str,
+        party_a_name: str,
+        party_b_name: str,
+        context: str,
     ) -> str:
-        assert len(contract_name) >= 3, "Contract name too short"
-        assert len(contract_code) >= 50, "Contract code too short"
-        assert len(audit_focus) >= 10, "Audit focus too short"
-
-        audit_id = str(int(self.audit_counter))
         caller = str(gl.message.sender_address)
+        dispute_id = str(int(self.dispute_counter))
 
-        self._set(audit_id, "contract_name", contract_name)
-        self._set(audit_id, "contract_code", contract_code[:2000])
-        self._set(audit_id, "audit_focus", audit_focus[:300])
-        self._set(audit_id, "submitter", caller)
-        self._set(audit_id, "status", "pending")
-        self._set(audit_id, "security_score", "0")
-        self._set(audit_id, "risk_level", "")
-        self._set(audit_id, "critical_issues", "")
-        self._set(audit_id, "recommendations", "")
+        self._set(dispute_id, "title", title)
+        self._set(dispute_id, "opener", caller)
+        self._set(dispute_id, "party_a", party_a_name)
+        self._set(dispute_id, "party_b", party_b_name)
+        self._set(dispute_id, "context", context[:500])
+        self._set(dispute_id, "evidence_a", "")
+        self._set(dispute_id, "evidence_b", "")
+        self._set(dispute_id, "status", "open")
+        self._set(dispute_id, "winner", "")
+        self._set(dispute_id, "confidence", "0")
+        self._set(dispute_id, "reasoning", "")
 
-        self.audit_counter = u256(int(self.audit_counter) + 1)
-        return f"Contract {audit_id} submitted for audit: {contract_name}"
+        self.dispute_counter = u256(int(self.dispute_counter) + 1)
+        return f"Dispute {dispute_id} opened. Title: {title}"
 
     @gl.public.write
-    def run_audit(self, audit_id: str) -> str:
-        assert self._get(audit_id, "status") == "pending", "Audit is not pending"
+    def submit_evidence(
+        self,
+        dispute_id: str,
+        party: str,
+        evidence: str,
+    ) -> str:
+        assert self._get(dispute_id, "status") == "open", "Dispute is not open"
+        assert party in ("A", "B"), "Party must be A or B"
+        assert 10 <= len(evidence) <= 1000, "Evidence must be 10 to 1000 characters"
 
-        contract_name = self._get(audit_id, "contract_name")
-        contract_code = self._get(audit_id, "contract_code")
-        audit_focus = self._get(audit_id, "audit_focus")
+        field = "evidence_a" if party == "A" else "evidence_b"
+        self._set(dispute_id, field, evidence[:1000])
+
+        party_name = self._get(dispute_id, f"party_{party.lower()}")
+        return f"Evidence submitted for {party_name} in dispute {dispute_id}"
+
+    @gl.public.write
+    def resolve(self, dispute_id: str) -> str:
+        assert self._get(dispute_id, "status") == "open", "Dispute is not open"
+
+        title = self._get(dispute_id, "title")
+        context = self._get(dispute_id, "context")
+        party_a = self._get(dispute_id, "party_a")
+        party_b = self._get(dispute_id, "party_b")
+        evidence_a = self._get(dispute_id, "evidence_a")
+        evidence_b = self._get(dispute_id, "evidence_b")
+
+        assert evidence_a or evidence_b, "At least one party must submit evidence"
+
+        if not evidence_a:
+            evidence_a = "No evidence submitted by this party"
+        if not evidence_b:
+            evidence_b = "No evidence submitted by this party"
 
         def leader_fn():
-            prompt = f"""You are an expert smart contract security auditor specializing in
-GenLayer Intelligent Contracts written in Python.
+            prompt = f"""You are an impartial arbitrator resolving a dispute between two parties.
+Read both sides carefully and decide who has the stronger case.
 
-Your job is to analyze the contract code below and identify security vulnerabilities,
-bad practices, and potential exploits.
+Dispute title: {title}
 
-Contract Name: {contract_name}
-Audit Focus: {audit_focus}
+Background context:
+{context}
 
-Contract Code:
-{contract_code}
+Evidence from {party_a}:
+{evidence_a}
 
-Analyze the code for the following security issues:
-1. Prompt injection vulnerabilities in LLM calls
-2. Weak validator functions that always return True
-3. Missing input validation and bounds checking
-4. Unbounded storage arrays that could cause overflow
-5. Incorrect use of the Equivalence Principle
-6. Access control issues
-7. Any other security concerns specific to GenLayer contracts
+Evidence from {party_b}:
+{evidence_b}
 
-Assign a security score from 0 to 100 where 100 is perfectly secure.
-Risk level: LOW for scores 80 and above, MEDIUM for 50 to 79, HIGH for below 50.
+Based on the evidence provided, decide who has the stronger case.
+If one party did not submit evidence, rule in favor of the party that did.
 
-Respond ONLY with this JSON:
-{{
-  "security_score": 75,
-  "risk_level": "MEDIUM",
-  "critical_issues": "one sentence describing the most critical vulnerability found",
-  "recommendations": "one sentence describing the most important fix to apply"
-}}
+Respond only with this JSON format:
+{{"winner": "A", "confidence": 80, "reasoning": "two sentences explaining the decision"}}
 
-security_score is an integer 0 to 100.
-risk_level is exactly LOW, MEDIUM, or HIGH.
+Where winner is exactly A or B, confidence is an integer from 0 to 100,
+and reasoning is two sentences maximum based only on the evidence provided.
 No extra text."""
 
             result = gl.nondet.exec_prompt(prompt)
             clean = result.strip().replace("```json", "").replace("```", "").strip()
             data = json.loads(clean)
 
-            security_score = int(data.get("security_score", 50))
-            risk_level = data.get("risk_level", "MEDIUM")
-            critical_issues = data.get("critical_issues", "")
-            recommendations = data.get("recommendations", "")
+            winner = data.get("winner", "A")
+            confidence = int(data.get("confidence", 50))
+            reasoning = data.get("reasoning", "")
 
-            security_score = max(0, min(100, security_score))
-            if risk_level not in ("LOW", "MEDIUM", "HIGH"):
-                if security_score >= 80:
-                    risk_level = "LOW"
-                elif security_score >= 50:
-                    risk_level = "MEDIUM"
-                else:
-                    risk_level = "HIGH"
+            if winner not in ("A", "B"):
+                winner = "A"
+            confidence = max(0, min(100, confidence))
 
             return json.dumps({
-                "security_score": security_score,
-                "risk_level": risk_level,
-                "critical_issues": critical_issues,
-                "recommendations": recommendations
+                "winner": winner,
+                "confidence": confidence,
+                "reasoning": reasoning
             }, sort_keys=True)
 
         def validator_fn(leader_result) -> bool:
@@ -144,45 +150,46 @@ No extra text."""
                 validator_raw = leader_fn()
                 leader_data = json.loads(leader_result.calldata)
                 validator_data = json.loads(validator_raw)
-                if leader_data["risk_level"] != validator_data["risk_level"]:
+                if leader_data["winner"] != validator_data["winner"]:
                     return False
-                return abs(leader_data["security_score"] - validator_data["security_score"]) <= 10
+                return abs(leader_data["confidence"] - validator_data["confidence"]) <= 10
             except Exception:
                 return False
 
         raw = gl.vm.run_nondet_unsafe(leader_fn, validator_fn)
         data = json.loads(raw)
 
-        security_score = data["security_score"]
-        risk_level = data["risk_level"]
-        critical_issues = data["critical_issues"]
-        recommendations = data["recommendations"]
+        winner_label = data["winner"]
+        confidence = data["confidence"]
+        reasoning = data["reasoning"]
 
-        self._set(audit_id, "status", "completed")
-        self._set(audit_id, "security_score", str(security_score))
-        self._set(audit_id, "risk_level", risk_level)
-        self._set(audit_id, "critical_issues", critical_issues)
-        self._set(audit_id, "recommendations", recommendations)
+        if winner_label == "A":
+            winner_name = self._get(dispute_id, "party_a")
+        else:
+            winner_name = self._get(dispute_id, "party_b")
+
+        self._set(dispute_id, "status", "resolved")
+        self._set(dispute_id, "winner", winner_name)
+        self._set(dispute_id, "confidence", str(confidence))
+        self._set(dispute_id, "reasoning", reasoning)
 
         return (
-            f"Audit {audit_id} complete for {contract_name}. "
-            f"Security Score: {security_score}/100. "
-            f"Risk Level: {risk_level}. "
-            f"Critical Issues: {critical_issues}. "
-            f"Recommendations: {recommendations}"
+            f"Dispute {dispute_id} resolved. "
+            f"Winner: {winner_name} ({confidence}% confidence). "
+            f"{reasoning}"
         )
 
-    def _get(self, audit_id: str, field: str) -> str:
-        key = f"{audit_id}_{field}:"
-        for i in range(len(self.audit_data)):
-            if self.audit_data[i].startswith(key):
-                return self.audit_data[i][len(key):]
+    def _get(self, dispute_id: str, field: str) -> str:
+        key = f"{dispute_id}_{field}:"
+        for i in range(len(self.dispute_data)):
+            if self.dispute_data[i].startswith(key):
+                return self.dispute_data[i][len(key):]
         return ""
 
-    def _set(self, audit_id: str, field: str, value: str) -> None:
-        key = f"{audit_id}_{field}:"
-        for i in range(len(self.audit_data)):
-            if self.audit_data[i].startswith(key):
-                self.audit_data[i] = f"{key}{value}"
+    def _set(self, dispute_id: str, field: str, value: str) -> None:
+        key = f"{dispute_id}_{field}:"
+        for i in range(len(self.dispute_data)):
+            if self.dispute_data[i].startswith(key):
+                self.dispute_data[i] = f"{key}{value}"
                 return
-        self.audit_data.append(f"{key}{value}")
+        self.dispute_data.append(f"{key}{value}")
